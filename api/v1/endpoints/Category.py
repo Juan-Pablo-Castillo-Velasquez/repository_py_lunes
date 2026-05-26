@@ -1,38 +1,27 @@
 from typing import List
-from fastapi import APIRouter, status, HTTPException
+from fastapi import APIRouter, status, HTTPException, Depends
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 from schemas.category import (
     CategoryCreate,
     CategoryUpdate,
     CategoryOut
 )
-
-# Base de datos simulada
-category_data = [
-    {
-        "id": 1,
-        "nombre_categoria": "Lacteos"
-    },
-    {
-        "id": 2,
-        "nombre_categoria": "Aseo"
-    }
-]
+from database import get_db
+from models import Category
 
 router = APIRouter()
 
 # Obtener todas las categorías
 @router.get("/", response_model=List[CategoryOut])
-async def obtener_categorias():
-    return category_data
+async def obtener_categorias(db: Session = Depends(get_db)):
+    categorias = db.scalars(select(Category)).all()
+    return categorias
 
 # Obtener categoría por ID
 @router.get("/{id}", response_model=CategoryOut)
-async def obtener_categoria(id: int):
-
-    categoria = next(
-        (c for c in category_data if c["id"] == id),
-        None
-    )
+async def obtener_categoria(id: int, db: Session = Depends(get_db)):
+    categoria = db.get(Category, id)
 
     if not categoria:
         raise HTTPException(
@@ -48,61 +37,49 @@ async def obtener_categoria(id: int):
     response_model=CategoryOut,
     status_code=status.HTTP_201_CREATED
 )
-async def crear_categoria(categoria: CategoryCreate):
-
-    nuevo_id = (
-        max(c["id"] for c in category_data) + 1
-        if category_data
-        else 1
-    )
-
-    nueva_categoria = {
-        **categoria.model_dump(),
-        "id": nuevo_id
-    }
-
-    category_data.append(nueva_categoria)
-
+async def crear_categoria(categoria: CategoryCreate, db: Session = Depends(get_db)):
+    nueva_categoria = Category(**categoria.model_dump())
+    db.add(nueva_categoria)
+    db.commit()
+    db.refresh(nueva_categoria)
     return nueva_categoria
 
 # Actualizar categoría
 @router.put("/{id}", response_model=CategoryOut)
 async def actualizar_categoria(
     id: int,
-    categoria: CategoryUpdate
+    categoria: CategoryUpdate,
+    db: Session = Depends(get_db)
 ):
+    categoria_db = db.get(Category, id)
 
-    for i, c in enumerate(category_data):
+    if not categoria_db:
+        raise HTTPException(
+            status_code=404,
+            detail="Categoría no encontrada"
+        )
 
-        if c["id"] == id:
+    update_data = categoria.model_dump(exclude_unset=True)
+    for key, value in update_data.items():
+        setattr(categoria_db, key, value)
 
-            update_data = categoria.model_dump(
-                exclude_unset=True
-            )
-
-            category_data[i].update(update_data)
-
-            return category_data[i]
-
-    raise HTTPException(
-        status_code=404,
-        detail="Categoría no encontrada"
-    )
+    db.commit()
+    db.refresh(categoria_db)
+    return categoria_db
 
 # Eliminar categoría
 @router.delete(
     "/{id}",
     status_code=status.HTTP_204_NO_CONTENT
 )
-async def eliminar_categoria(id: int):
+async def eliminar_categoria(id: int, db: Session = Depends(get_db)):
+    categoria_db = db.get(Category, id)
 
-    for i, c in enumerate(category_data):
+    if not categoria_db:
+        raise HTTPException(
+            status_code=404,
+            detail="Categoría no encontrada"
+        )
 
-        if c["id"] == id:
-            category_data.pop(i)
-            return
-
-    raise HTTPException(
-        status_code=404,
-        detail="Categoría no encontrada"
-    )
+    db.delete(categoria_db)
+    db.commit()

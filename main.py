@@ -1,6 +1,11 @@
 #1. Importar fast api
 from fastapi import FastAPI
 from api.v1.api import api_router
+from database import engine, Base
+import models
+
+# Crear tablas al iniciar la aplicación
+Base.metadata.create_all(bind=engine)
 
 #2. Crear instancia de fastapi
 app =FastAPI(

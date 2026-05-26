@@ -1,40 +1,39 @@
 from typing import List
 
-from fastapi import APIRouter, status, HTTPException
+from fastapi import APIRouter, status, HTTPException, Depends
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
 from schemas.product import ProductCreate, ProductUpdate, ProductOut
-from api.v1.endpoints.Category import category_data
-
-# Base de datos simulada
-productos = [
-    {
-        "id": 1,
-        "nombre": "Lapiz No.2",
-        "stock": 5,
-        "precio": 2000,
-        "category_id": 1
-    },
-    {
-        "id": 2,
-        "nombre": "Borrador Miga Pan",
-        "stock": 10,
-        "precio": 1200,
-        "category_id": 2
-    }
-]
+from database import get_db
+from models import Product, Category
 
 router = APIRouter()
 
+
+def _product_to_dict(product: Product) -> dict:
+    return {
+        "id": product.id,
+        "nombre": product.nombre,
+        "stock": product.stock,
+        "precio": product.precio,
+        "category_id": product.category_id,
+        "categoria": product.categoria.nombre_categoria if product.categoria else None,
+    }
+
+
 # Consulta general
 @router.get("/", response_model=List[ProductOut])
-async def obtener_productos():
-    return productos
+async def obtener_productos(db: Session = Depends(get_db)):
+    productos = db.scalars(
+        select(Product).options(joinedload(Product.categoria))
+    ).all()
+    return [_product_to_dict(p) for p in productos]
 
 
 # Consulta específica
 @router.get("/{id}", response_model=ProductOut)
-async def obtener_producto(id: int):
-
-    producto = next((p for p in productos if p["id"] == id), None)
+async def obtener_producto(id: int, db: Session = Depends(get_db)):
+    producto = db.get(Product, id)
 
     if not producto:
         raise HTTPException(
@@ -42,18 +41,13 @@ async def obtener_producto(id: int):
             detail="Producto no encontrado"
         )
 
-    return producto
+    return _product_to_dict(producto)
 
 
 # Crear producto
 @router.post("/", response_model=ProductOut, status_code=status.HTTP_201_CREATED)
-async def crear_producto(new_product: ProductCreate):
-
-    # Validación de llave foránea
-    categoria = next(
-        (c for c in category_data if c["id"] == new_product.category_id),
-        None
-    )
+async def crear_producto(new_product: ProductCreate, db: Session = Depends(get_db)):
+    categoria = db.get(Category, new_product.category_id)
 
     if not categoria:
         raise HTTPException(
@@ -61,62 +55,53 @@ async def crear_producto(new_product: ProductCreate):
             detail="La categoría no existe"
         )
 
-    nuevo_id = max(p["id"] for p in productos) + 1 if productos else 1
+    nuevo_producto = Product(**new_product.model_dump())
+    db.add(nuevo_producto)
+    db.commit()
+    db.refresh(nuevo_producto)
 
-    nuevo_producto = {
-        **new_product.model_dump(),
-        "id": nuevo_id
-    }
-
-    productos.append(nuevo_producto)
-
-    return nuevo_producto
+    return _product_to_dict(nuevo_producto)
 
 
 # Actualizar producto
 @router.put("/{id}", response_model=ProductOut)
-async def actualizar_producto(id: int, producto: ProductUpdate):
+async def actualizar_producto(id: int, producto: ProductUpdate, db: Session = Depends(get_db)):
+    producto_db = db.get(Product, id)
 
-    for i, p in enumerate(productos):
+    if not producto_db:
+        raise HTTPException(
+            status_code=404,
+            detail="Producto no encontrado"
+        )
 
-        if p["id"] == id:
+    update_data = producto.model_dump(exclude_unset=True)
 
-            update_data = producto.model_dump(exclude_unset=True)
+    if "category_id" in update_data:
+        categoria = db.get(Category, update_data["category_id"])
+        if not categoria:
+            raise HTTPException(
+                status_code=400,
+                detail="La categoría no existe"
+            )
 
-            if "category_id" in update_data:
+    for key, value in update_data.items():
+        setattr(producto_db, key, value)
 
-                categoria = next(
-                    (c for c in category_data if c["id"] == update_data["category_id"]),
-                    None
-                )
-
-                if not categoria:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="La categoría no existe"
-                    )
-
-            productos[i].update(update_data)
-
-            return productos[i]
-
-    raise HTTPException(
-        status_code=404,
-        detail="Producto no encontrado"
-    )
+    db.commit()
+    db.refresh(producto_db)
+    return _product_to_dict(producto_db)
 
 
 # Eliminar producto
 @router.delete("/{producto_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def eliminar_producto(producto_id: int):
+async def eliminar_producto(producto_id: int, db: Session = Depends(get_db)):
+    producto_db = db.get(Product, producto_id)
 
-    for i, p in enumerate(productos):
+    if not producto_db:
+        raise HTTPException(
+            status_code=404,
+            detail="Producto no encontrado"
+        )
 
-        if p["id"] == producto_id:
-            productos.pop(i)
-            return
-
-    raise HTTPException(
-        status_code=404,
-        detail="Producto no encontrado"
-    )
+    db.delete(producto_db)
+    db.commit()
